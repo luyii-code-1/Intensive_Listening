@@ -39,7 +39,7 @@ public partial class StudentViewModel : ObservableObject, IAsyncDisposable
     private readonly IlpImporter _importer;
     private readonly LessonProgressStore _progressStore;
     private readonly AppSettingsStore _settings;
-    private readonly SemaphoreSlim _operations = new(1, 1);
+    private readonly SemaphoreSlim _operations = new(1, 1), _progressLock = new(1, 1);
     private Dictionary<string, LessonProgress> _progress = [];
     private bool _progressLoaded;
     private HashSet<string> _revealed = [];
@@ -337,7 +337,7 @@ public partial class StudentViewModel : ObservableObject, IAsyncDisposable
             IsPlaying = _player.IsPlaying;
             _returnCue = null; OnPropertyChanged(nameof(CanReturn));
         }
-    });
+    }, showBusy: _playerSource != _audioPath);
     [RelayCommand] private Task PreviousCueAsync() => StepCueAsync(-1);
     [RelayCommand] private Task NextCueAsync() => StepCueAsync(1);
     private Task StepCueAsync(int delta) => RunAsync(async () =>
@@ -532,7 +532,8 @@ public partial class StudentViewModel : ObservableObject, IAsyncDisposable
     private async Task SaveProgressInBackgroundAsync()
     {
         _progressSavePending = true;
-        try { await RunAsync(SaveProgressAsync, showBusy: false); }
+        try { await SaveProgressAsync(); }
+        catch (Exception ex) when (!_disposed) { Status = ex.Message; }
         finally { _progressSavePending = false; }
     }
     private void UpdatePosition(TimeSpan position)
@@ -552,12 +553,20 @@ public partial class StudentViewModel : ObservableObject, IAsyncDisposable
 
     private async Task SaveProgressAsync()
     {
-        if (_lesson is null) return;
+        if (_lesson is not { } lesson) return;
+        var lessonId = lesson.Id;
+        var positionMs = (long)(PositionSeconds * 1000);
+        var revealed = _revealed.ToHashSet();
         _lastProgressSave = DateTimeOffset.UtcNow;
-        var previous = _progress.GetValueOrDefault(_lesson.Id);
-        _progress[_lesson.Id] = new(_lesson.Id, (long)(PositionSeconds * 1000), DateTimeOffset.Now, _revealed.ToHashSet())
-        { SelectedAnswers = previous?.SelectedAnswers ?? new Dictionary<string, int>(), RevealedAnswers = previous?.RevealedAnswers ?? new HashSet<string>() };
-        await _progressStore.SaveAsync(new Dictionary<string, LessonProgress>(_progress));
+        await _progressLock.WaitAsync();
+        try
+        {
+            var previous = _progress.GetValueOrDefault(lessonId);
+            _progress[lessonId] = new(lessonId, positionMs, DateTimeOffset.Now, revealed)
+            { SelectedAnswers = previous?.SelectedAnswers ?? new Dictionary<string, int>(), RevealedAnswers = previous?.RevealedAnswers ?? new HashSet<string>() };
+            await _progressStore.SaveAsync(new Dictionary<string, LessonProgress>(_progress));
+        }
+        finally { _progressLock.Release(); }
     }
     public Task SaveAnswerStateAsync(string lessonId, string questionId, int? selected = null, bool? revealed = null) => RunAsync(async () =>
     {

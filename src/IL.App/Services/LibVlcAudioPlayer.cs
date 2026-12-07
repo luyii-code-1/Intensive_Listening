@@ -18,8 +18,9 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
     private readonly object _state = new();
     private Media? _media;
     private TimeSpan _position, _duration;
-    private TimeSpan? _pendingSeek, _loopStart, _loopEnd;
-    private volatile bool _playing, _ended, _changing, _disposed;
+    private TimeSpan? _pendingSeek, _seekHoldTarget, _loopStart, _loopEnd;
+    private long _seekHoldUntilTick;
+    private volatile bool _playing, _ended, _changing, _disposed, _pauseRequested;
     private volatile string? _error;
     private double _rate = 1, _volume = 1;
     private bool _applyOptions;
@@ -43,7 +44,7 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
             _nativeLibrary=NativeLibrary.Load(Path.Combine(native!,OperatingSystem.IsWindows()?"libvlc.dll":"libvlc.dylib"));
             _parseNative=Marshal.GetDelegateForFunctionPointer<ParseWithOptions>(NativeLibrary.GetExport(_nativeLibrary,"libvlc_media_parse_with_options"));
         }
-        var options = new List<string> { "--no-video", "--no-media-library", "--audio-time-stretch" };
+        var options = new List<string> { "--no-video", "--no-media-library", "--audio-time-stretch", "--file-caching=50" };
         if (useDummyAudioOutput) options.Add("--aout=dummy");
         _lib = new LibVLC(options.ToArray());
         _player = new MediaPlayer(_lib);
@@ -77,7 +78,7 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
         {
             if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
             _volume = Math.Clamp(value, 0, 1);
-            _player.Volume = (int)Math.Round(_volume * 100, MidpointRounding.AwayFromZero);
+            if (!_pauseRequested) _player.Volume = (int)Math.Round(_volume * 100, MidpointRounding.AwayFromZero);
         }
     }
     public async Task OpenAsync(string path, CancellationToken ct = default)
@@ -111,11 +112,12 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
             {
                 _duration = TimeSpan.FromMilliseconds(Math.Max(0, _media.Duration));
                 _position = TimeSpan.Zero;
-                _pendingSeek = _loopStart = _loopEnd = null;
-                _ended = _playing = false;
+                _pendingSeek = _seekHoldTarget = _loopStart = _loopEnd = null;
+                _seekHoldUntilTick = 0;
+                _ended = _playing = _pauseRequested = false;
                 _error = null;
             }
-            _timer.Change(0, 100);
+            _timer.Change(0, 25);
         }
         finally { _trace?.Invoke("open: cleanup"); next?.Dispose(); _changing = false; }
         Changed();
@@ -139,7 +141,8 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
     public async Task PlayAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); EnsureMedia();
-        _ended = false; _error = null; _applyOptions = true;
+        _ended = false; _pauseRequested = false; _error = null; _applyOptions = true;
+        _player.Volume = (int)Math.Round(_volume * 100, MidpointRounding.AwayFromZero);
         if (!_player.Play()) throw new IOException("播放引擎无法开始播放");
         try
         {
@@ -149,20 +152,27 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
                 ct.ThrowIfCancellationRequested();
                 if (_error is not null) throw new IOException(_error);
                 if (Environment.TickCount64 >= deadline) throw new IOException("播放引擎未能开始播放，请重试");
-                await Task.Delay(20, ct).ConfigureAwait(false);
+                await Task.Delay(10, ct).ConfigureAwait(false);
             }
+            TimeSpan? pending;
+            lock (_state) pending = _pendingSeek;
+            if (pending is { } target) TrySeekNative(target, nativePlaying: true, expectedPending: target);
             _playing = true; Changed();
         }
         catch
         {
-            _player.SetPause(true); _playing = false; Changed();
+            _pauseRequested = true; _player.Volume = 0; _player.SetPause(true); _playing = false; Changed();
             throw;
         }
     }
     public Task PauseAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested(); EnsureMedia();
-        _player.SetPause(true); _playing = false; Changed();
+        _pauseRequested = true;
+        _player.Volume = 0;
+        _player.SetPause(true);
+        _playing = false;
+        Changed();
         return Task.CompletedTask;
     }
     public async Task StopAsync(CancellationToken ct = default)
@@ -172,7 +182,7 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
         try
         {
             await Task.Run(_player.Stop, ct).ConfigureAwait(false);
-            lock (_state) { _playing = _ended = false; _pendingSeek = null; _position = TimeSpan.Zero; }
+            lock (_state) { _playing = _ended = _pauseRequested = false; _pendingSeek = _seekHoldTarget = null; _seekHoldUntilTick = 0; _position = TimeSpan.Zero; }
         }
         finally { _changing = false; }
         Changed();
@@ -181,14 +191,22 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
     {
         ct.ThrowIfCancellationRequested(); EnsureMedia();
         var target = TimeSpan.FromMilliseconds(Math.Clamp(position.TotalMilliseconds, 0, Duration.TotalMilliseconds));
-        lock (_state) { _pendingSeek = target; _position = target; _ended = false; }
-        if ((!OperatingSystem.IsMacOS() || _player.IsPlaying) && _player.IsSeekable)
-        {
-            _player.SeekTo(target);
-            lock (_state) _pendingSeek = null;
-        }
+        lock (_state) { _pendingSeek = target; _seekHoldTarget = null; _position = target; _ended = false; }
+        TrySeekNative(target, _player.IsPlaying, target);
         Changed();
         return Task.CompletedTask;
+    }
+    private bool TrySeekNative(TimeSpan target, bool nativePlaying, TimeSpan? expectedPending = null)
+    {
+        if ((OperatingSystem.IsMacOS() && !nativePlaying) || !_player.IsSeekable) return false;
+        _player.SeekTo(target);
+        lock (_state)
+        {
+            if (expectedPending is null || _pendingSeek == expectedPending) _pendingSeek = null;
+            _seekHoldTarget = target;
+            _seekHoldUntilTick = Environment.TickCount64 + 350;
+        }
+        return true;
     }
     public Task SetLoopAsync(TimeSpan? start, TimeSpan? end, CancellationToken ct = default)
     {
@@ -205,47 +223,69 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
         {
             TimeSpan? pending, start, end;
             lock (_state) { pending = _pendingSeek; start = _loopStart; end = _loopEnd; }
-            if (_ended && start is not null && end is not null)
+            if (_ended && start is not null && end is not null && !_pauseRequested)
             {
                 lock (_state) _pendingSeek = start;
                 _ended = false; _applyOptions = true;
+                _player.Volume = (int)Math.Round(_volume * 100, MidpointRounding.AwayFromZero);
                 if (!_player.Play()) throw new IOException("循环播放失败");
                 _playing = true; pending = start;
             }
             var nativePlaying = _player.IsPlaying;
-            if (_applyOptions && nativePlaying)
+            if (_pauseRequested)
+            {
+                if (nativePlaying) { _player.Volume = 0; _player.SetPause(true); }
+                if (_playing) { _playing = false; Changed(); }
+            }
+            else if (_applyOptions && nativePlaying)
             {
                 if (_player.SetRate((float)_rate) != 0) throw new IOException("播放引擎无法设置速度");
-                _player.Volume = (int)Math.Round(_volume * 100);
+                _player.Volume = (int)Math.Round(_volume * 100, MidpointRounding.AwayFromZero);
                 _applyOptions = false;
             }
             var sampled = TimeSpan.FromMilliseconds(Math.Max(0, _player.Time));
             if (pending is not null)
             {
                 sampled = pending.Value;
-                if ((!OperatingSystem.IsMacOS() || nativePlaying) && _player.IsSeekable)
-                {
-                    _player.SeekTo(sampled);
-                    lock (_state) { if (_pendingSeek == pending) _pendingSeek = null; }
-                }
+                TrySeekNative(sampled, nativePlaying, pending);
             }
-            else if (nativePlaying && start is not null && end is not null && sampled >= end)
+            else
             {
-                _player.SeekTo(start.Value); sampled = start.Value;
+                TimeSpan? holdTarget;
+                long holdUntil;
+                lock (_state) { holdTarget = _seekHoldTarget; holdUntil = _seekHoldUntilTick; }
+                if (holdTarget is { } hold)
+                {
+                    if (Math.Abs((sampled - hold).TotalMilliseconds) <= 500 || Environment.TickCount64 >= holdUntil)
+                    {
+                        lock (_state) { if (_seekHoldTarget == hold) _seekHoldTarget = null; }
+                    }
+                    else
+                    {
+                        sampled = hold;
+                    }
+                }
+                if (nativePlaying && start is not null && end is not null && sampled >= end)
+                {
+                    _player.SeekTo(start.Value); sampled = start.Value;
+                    lock (_state) { _seekHoldTarget = sampled; _seekHoldUntilTick = Environment.TickCount64 + 350; }
+                }
             }
             bool changed;
             _trace?.Invoke($"poll: native={_player.Time} sampled={sampled.TotalMilliseconds} playing={nativePlaying} pending={pending?.TotalMilliseconds} ended={_ended} loop={start?.TotalMilliseconds}-{end?.TotalMilliseconds}");
             lock (_state)
             {
                 if (_ended) sampled = _duration;
-                changed = sampled != _position;
+                var playingChanged = !_pauseRequested && nativePlaying != _playing;
+                if (playingChanged) _playing = nativePlaying;
+                changed = sampled != _position || playingChanged;
                 _position = sampled;
             }
             if (changed) Changed();
         }
         catch (Exception ex) { if (!_disposed) { _error = ex.Message; _playing = false; Changed(); } }
     }
-    private void OnPlaying(object? sender, EventArgs args) { _playing = true; Changed(); }
+    private void OnPlaying(object? sender, EventArgs args) { if (_pauseRequested) return; _playing = true; Changed(); }
     private void OnPaused(object? sender, EventArgs args) { _playing = false; Changed(); }
     private void OnEnded(object? sender, EventArgs args) { _ended = true; _playing = false; Changed(); }
     private void OnError(object? sender, EventArgs args) { _error = "播放失败，请检查音频文件与播放设备"; _playing = false; Changed(); }

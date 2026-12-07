@@ -47,11 +47,11 @@ cp THIRD_PARTY_NOTICES.md "$output/licenses/THIRD_PARTY_NOTICES.md"
 "$python_runtime" - "$output" <<'PY'
 import hashlib,sys,zipfile,pathlib,uuid
 archive=pathlib.Path('artifacts/native/AlibabaCloud_RUM_Windows.zip').read_bytes()
-assert hashlib.sha256(archive).hexdigest()=='bfa05c0718a57eb7e94c9494499bd3c84305a3cc39b76d6a9096667553928994','ARMS archive checksum mismatch'
+assert hashlib.sha256(archive).hexdigest()=='60ca914b6993cd9765221712c2b9e49690bb6932b4b7ad4ac42a5899c21e00af','ARMS archive checksum mismatch'
 with zipfile.ZipFile('artifacts/native/AlibabaCloud_RUM_Windows.zip') as z:
     name=next(n for n in z.namelist() if n.endswith('bin/x86_64/Release/alibabacloud_rum.dll'))
     data=z.read(name)
-    assert hashlib.sha256(data).hexdigest()=='33cec949309f8025be35ff19d7ae7f7bfc0f59a9ff0bef3e05c40460f0bf6e8d','ARMS DLL checksum mismatch'
+    assert hashlib.sha256(data).hexdigest()=='86c1028eb41593f28edc7b138afb2b5a830b70d63973e0397f04a795120864a3','ARMS DLL checksum mismatch'
     pathlib.Path(sys.argv[1],'alibabacloud_rum.dll').write_bytes(data)
 root=pathlib.Path(sys.argv[1])
 (root/'installation-id.txt').write_text(str(uuid.uuid4()))

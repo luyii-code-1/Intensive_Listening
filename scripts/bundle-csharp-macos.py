@@ -24,15 +24,15 @@ for source in ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'assets/legal/LGPL-2.1.txt']
 
 # Official ARMS C SDK, pinned independently of the Windows package.
 arms_archive = pathlib.Path('artifacts/native/AlibabaCloud_RUM_macOS.zip')
-assert hashlib.sha256(arms_archive.read_bytes()).hexdigest() == 'b837d135b16eb1ec087cfba8796be2425765cb39e16b161d663364135e59085e', 'ARMS macOS checksum mismatch'
+assert hashlib.sha256(arms_archive.read_bytes()).hexdigest() == '5e2cf026ba591af62de7a12fb8a0613481c98d122efc25326541b36eff89c885', 'ARMS macOS checksum mismatch'
 arms = mac / 'arms'
 arms.mkdir(exist_ok=True)
 with zipfile.ZipFile(arms_archive) as sdk:
     for name in ['libalibabacloud_rum.dylib', 'libcurl.dylib']:
-        (arms / name).write_bytes(sdk.read('AlibabaCloud_RUM_macOS_0.4.4/lib/arm64/Release/' + name))
+        (arms / name).write_bytes(sdk.read('AlibabaCloud_RUM_macOS_0.4.5/lib/arm64/Release/' + name))
         (arms / name).chmod(0o755)
 shutil.copy('third_party/arms/README.md', licenses / 'ARMS.md')
-(licenses / 'ARMS-macOS.json').write_text(json.dumps({'version': '0.4.4', 'source': 'https://rum-sdk.oss-cn-hangzhou.aliyuncs.com/native/AlibabaCloud_RUM_macOS.zip', 'sha256': 'b837d135b16eb1ec087cfba8796be2425765cb39e16b161d663364135e59085e'}, indent=2))
+(licenses / 'ARMS-macOS.json').write_text(json.dumps({'version': '0.4.5', 'source': 'https://rum-sdk.oss-cn-hangzhou.aliyuncs.com/native/AlibabaCloud_RUM_macOS.zip', 'sha256': '5e2cf026ba591af62de7a12fb8a0613481c98d122efc25326541b36eff89c885'}, indent=2))
 
 # Homebrew dependencies are absolute. Copy their closure and rewrite each load command.
 ffmpeg = ffmpeg.resolve()

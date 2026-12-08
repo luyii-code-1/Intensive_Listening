@@ -1,20 +1,20 @@
 {
-  "tag": "v2.2.3",
-  "name": "Intensive Listening 2 Resonance · 2.2.3",
+  "tag": "v2.2.4",
+  "name": "Intensive Listening 2.2.4",
   "assets": {
     "windows": {
-      "filename": "Intensive-Listening-2.2.3-win-x64-Setup.exe",
-      "path": "downloads/Intensive-Listening-2.2.3-win-x64-Setup.exe",
-      "size": 186082339,
-      "sha256": "007dc700d0e5f17263505ebb843a9fc1b52ef0023c26762a8050883c6db605ed",
-      "source": "https://github.com/luyii-code-1/Intensive_Listening/releases/download/v2.2.3/Intensive-Listening-2.2.3-win-x64-Setup.exe"
+      "filename": "Intensive-Listening-2.2.4-win-x64-Setup.exe",
+      "path": "downloads/Intensive-Listening-2.2.4-win-x64-Setup.exe",
+      "size": 186096360,
+      "sha256": "e509641937dadb8c474920f455bb7361ce9eb288cb027cda933272d394392cb1",
+      "source": "https://github.com/luyii-code-1/Intensive_Listening/releases/download/v2.2.4/Intensive-Listening-2.2.4-win-x64-Setup.exe"
     },
     "macos": {
-      "filename": "Intensive-Listening-2.2.3-osx-arm64.dmg",
-      "path": "downloads/Intensive-Listening-2.2.3-osx-arm64.dmg",
-      "size": 123662697,
-      "sha256": "e8c2382384c11028643c73045b09c88e0b8b1167c9972beb0343972e8b69ac2c",
-      "source": "https://github.com/luyii-code-1/Intensive_Listening/releases/download/v2.2.3/Intensive-Listening-2.2.3-osx-arm64.dmg"
+      "filename": "Intensive-Listening-2.2.4-osx-arm64.dmg",
+      "path": "downloads/Intensive-Listening-2.2.4-osx-arm64.dmg",
+      "size": 123965389,
+      "sha256": "20dc206bd2d0c20b4a283e2749ec7fd61dde35d31627a05fdd5d7c0cb8fcb153",
+      "source": "https://github.com/luyii-code-1/Intensive_Listening/releases/download/v2.2.4/Intensive-Listening-2.2.4-osx-arm64.dmg"
     }
   }
 }

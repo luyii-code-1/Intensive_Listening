@@ -79,8 +79,11 @@ public sealed class TeacherView : UserControl
     private readonly HashSet<string> _expandedRepeats = [];
     private IReadOnlyList<SrtCue> _editingCues = [];
     private readonly Dictionary<int, Control> _cueRows = [];
+    private readonly Dictionary<int, (Control Frame, List<(int Word, ToggleButton Button)> Buttons)> _clozeButtons = [];
+    private readonly Dictionary<(int Cue, int Word), int> _pendingClozeWords = [];
     private ScrollViewer? _reviewScroll;
     private ListBox? _reviewList;
+    private TextBlock? _reviewHeading;
     private readonly Dictionary<int, int> _cueItemIndexes = [];
     private SrtTranscriptStructure? _reviewStructure;
     private Button? _createQuestion;
@@ -296,7 +299,7 @@ public sealed class TeacherView : UserControl
     }
     private void RenderProject()
     {
-        if (_renderedProjectId != _vm.Project?.Id) { _questionEdits.Clear(); _selected.Clear(); _expandedRepeats.Clear(); _reviewList = null; _reviewScroll = null; _overview = _manual = false; _renderedProjectId = _vm.Project?.Id; _reviewEdited = false; _reviewSaveButton = null; _reviewDeliveryCommands = null; if (_vm.Project != null) ProjectOpened?.Invoke(); }
+        if (_renderedProjectId != _vm.Project?.Id) { _questionEdits.Clear(); _selected.Clear(); _expandedRepeats.Clear(); _clozeButtons.Clear(); _pendingClozeWords.Clear(); _reviewHeading = null; _reviewList = null; _reviewScroll = null; _overview = _manual = false; _renderedProjectId = _vm.Project?.Id; _reviewEdited = false; _reviewSaveButton = null; _reviewDeliveryCommands = null; if (_vm.Project != null) ProjectOpened?.Invoke(); }
         _loading = true; _title.Text = _vm.Project?.Title ?? ""; _transcript.Text = _vm.Project?.Transcript ?? ""; _editingCues = _vm.Cues.ToArray(); _loading = false;
         foreach (var child in _editor.Children) if (Grid.GetRow(child) == 0) child.IsVisible = _vm.Project != null;
         _editor.IsEnabled = !_agentMode; _back.IsVisible = _vm.Project != null || _agentAuthoringHost.IsVisible;
@@ -324,17 +327,19 @@ public sealed class TeacherView : UserControl
             if (i <= _steps.Value) label.Foreground = WorkspaceUi.Accent; Grid.SetColumn(label, i); _stepLabels.Children.Add(label);
         }
     }
+    private string StageKey() => $"{_vm.Project?.Id}|{_vm.Project?.Step}|{_vm.Project?.ReviewPhase}|{_overview}|{_manual}|{string.Join(',', _expandedRepeats.Order())}|{string.Join(',', _vm.Project?.Exercises.EffectiveMaterials.Select(m => m.Id) ?? [])}";
     private void BuildStage()
     {
         _stageJob = null;
         _jobMessage = _jobPercentage = null;
         _jobProgress = null;
-        var key = $"{_vm.Project?.Id}|{_vm.Project?.Step}|{_vm.Project?.ReviewPhase}|{_overview}|{_manual}|{string.Join(',', _expandedRepeats.Order())}|{string.Join(',', _vm.Project?.Exercises.EffectiveMaterials.Select(m => m.Id) ?? [])}";
+        _reviewHeading = null;
+        var key = StageKey();
         _stage.AnimateChanges = key != _stageKey; _stageKey = key;
         if (_vm.Project is not { } p)
         {
             _reviewSaveButton = null; _reviewDeliveryCommands = null;
-            _reviewList = null; _reviewScroll = null; _reviewStructure = null; _cueItemIndexes.Clear();
+            _reviewList = null; _reviewScroll = null; _reviewStructure = null; _cueItemIndexes.Clear(); _clozeButtons.Clear();
             var chooseAudio = WorkspaceUi.Button("选择录音", () => RunAsync(NewFromAudioAsync), true);
             chooseAudio.HorizontalAlignment = HorizontalAlignment.Center;
             var startAction = ManagedUi.Feature(chooseAudio, "importAudio");
@@ -393,7 +398,7 @@ public sealed class TeacherView : UserControl
         var structure = SrtTranscriptStructure.FromCues(_editingCues, !_manual);
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
         var heading = new WrapPanel { ItemSpacing = 16, LineSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        heading.Children.Add(WorkspaceUi.Text(p.Step == CourseProjectStep.Completed ? "编辑练习" : "审阅与练习", 20));
+        heading.Children.Add(_reviewHeading = WorkspaceUi.Text(p.Step == CourseProjectStep.Completed ? "编辑练习" : "审阅与练习", 20));
         var phase = WorkspaceUi.Text(grouping ? "分题" : "设置挖空", 14, true); phase.Foreground = WorkspaceUi.Accent; heading.Children.Add(phase);
         if (grouping) heading.Children.Add(WorkspaceUi.Button(_manual ? "恢复自动处理" : "手动操作", () => { _manual = !_manual; _overview = false; BuildStage(); return Task.CompletedTask; }));
         Control toolbar = heading;
@@ -481,7 +486,7 @@ public sealed class TeacherView : UserControl
     private Control BuildTranscript(CourseProject p, SrtTranscriptStructure structure, bool grouping)
     {
         var previousOffset = _reviewScroll?.Offset ?? default;
-        _cueRows.Clear(); _cueItemIndexes.Clear(); _reviewStructure = structure;
+        _cueRows.Clear(); _clozeButtons.Clear(); _cueItemIndexes.Clear(); _reviewStructure = structure;
         var rows = new List<TranscriptRow>();
         var transcriptSnapshot = _editingCues;
         var materials = p.Exercises.EffectiveMaterials;
@@ -565,6 +570,7 @@ public sealed class TeacherView : UserControl
         var material = p.Exercises.MaterialForCue(index);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions(grouping ? "72,38,*" : "72,*"), MinHeight = 54, Margin = new Thickness(10, 8) };
         var metadata = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center }; metadata.Children.Add(WorkspaceUi.Text(Clock(cue.Start), 12)); metadata.Children.Add(WorkspaceUi.Text(MaterialLabel(p.Exercises, material), 12)); row.Children.Add(metadata);
+        List<(int Word, ToggleButton Button)>? clozeButtons = null;
         if (grouping)
         {
             var handle = new Border { Width = 30, Height = 34, VerticalAlignment = VerticalAlignment.Center,
@@ -579,22 +585,85 @@ public sealed class TeacherView : UserControl
         }
         else
         {
+            clozeButtons = [];
+            var projectId = p.Id;
+            var clozeMap = (_vm.Project?.Id == projectId ? _vm.Project : p).Exercises.ClozeWordIndexes;
             var words = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             foreach (var part in LessonTextTokenizer.Tokenize(cue.Text))
             {
                 if (!part.IsWord) { var punctuation = WorkspaceUi.Text(part.Text); punctuation.VerticalAlignment = VerticalAlignment.Center; words.Children.Add(punctuation); continue; }
-                var word = part.WordIndex!.Value; var selected = p.Exercises.ClozeWordIndexes.TryGetValue(index, out var blanks) && blanks.Contains(word);
+                var word = part.WordIndex!.Value; var selected = clozeMap.TryGetValue(index, out var blanks) && blanks.Contains(word);
                 var button = new ToggleButton { Content = part.Text, IsChecked = selected, Margin = new Thickness(0, 0, 2, 6), Padding = new Thickness(10, 4) };
-                button.Click += async (_, _) => await RunAsync(async () => { await SaveDraftAsync(); if (_vm.Project is {} current) await SaveExercisesAsync(current.Exercises with { ClozeWordIndexes = ClozeSync.Toggle(current.Exercises.ClozeWordIndexes, _editingCues, current.Exercises, index, word) }); });
+                button.Click += async (_, _) =>
+                {
+                    var key = (index, word);
+                    _pendingClozeWords[key] = _pendingClozeWords.GetValueOrDefault(key) + 1;
+                    try { await RunAsync(() => ToggleClozeAsync(projectId, index, word)); }
+                    finally
+                    {
+                        if (_pendingClozeWords.TryGetValue(key, out var remaining) && remaining > 1) _pendingClozeWords[key] = remaining - 1;
+                        else _pendingClozeWords.Remove(key);
+                        SyncClozeButtons();
+                    }
+                };
+                clozeButtons.Add((word, button));
                 words.Children.Add(button);
             }
             Grid.SetColumn(words, 1); row.Children.Add(words);
         }
         var color = FrameColor(p, material); var frame = new Border { Child = row, BorderBrush = new SolidColorBrush(color), BorderThickness = grouping ? new Thickness(2, 0, 0, 0) : new Thickness(0), Background = grouping ? new SolidColorBrush(Color.FromArgb(6, color.R, color.G, color.B)) : null, CornerRadius = grouping ? new CornerRadius(0) : new CornerRadius(4) };
         if (!grouping) frame.Bind(Border.BackgroundProperty, new DynamicResourceExtension("CardBackgroundFillColorDefaultBrush"));
-        frame.AttachedToVisualTree += (_, _) => _cueRows[index] = frame;
-        frame.DetachedFromVisualTree += (_, _) => { if (_cueRows.GetValueOrDefault(index) == frame) _cueRows.Remove(index); };
+        frame.AttachedToVisualTree += (_, _) =>
+        {
+            _cueRows[index] = frame;
+            if (clozeButtons is not null)
+            {
+                _clozeButtons[index] = (frame, clozeButtons);
+                SyncCueClozeButtons(index, clozeButtons);
+            }
+        };
+        frame.DetachedFromVisualTree += (_, _) =>
+        {
+            if (_cueRows.GetValueOrDefault(index) == frame) _cueRows.Remove(index);
+            if (_clozeButtons.TryGetValue(index, out var entry) && entry.Frame == frame) _clozeButtons.Remove(index);
+        };
         return frame;
+    }
+    private async Task ToggleClozeAsync(string projectId, int cueIndex, int wordIndex)
+    {
+        await SaveDraftAsync();
+        if (_vm.Project is not { } current || current.Id != projectId) return;
+        var exercises = current.Exercises with
+        {
+            ClozeWordIndexes = ClozeSync.Toggle(current.Exercises.ClozeWordIndexes, _editingCues, current.Exercises, cueIndex, wordIndex)
+        };
+        var previousStep = current.Step;
+        var previousFirstProjectId = _vm.Projects.FirstOrDefault()?.Id;
+        await _vm.SaveEditingAsync(current with { Exercises = exercises, AutomaticQuestionPlanApplied = true });
+        MarkReviewEdited();
+        if (_vm.Project is not { } saved || saved.Id != projectId) return;
+        if (saved.Step != previousStep)
+        {
+            _stageKey = StageKey();
+            if (_reviewHeading is not null) _reviewHeading.Text = saved.Step == CourseProjectStep.Completed ? "编辑练习" : "审阅与练习";
+            RenderProgress();
+        }
+        UpdateReviewActions();
+        if (saved.Step != previousStep || previousFirstProjectId != saved.Id) RefreshProjects();
+    }
+    private void SyncClozeButtons()
+    {
+        foreach (var (cue, entry) in _clozeButtons) SyncCueClozeButtons(cue, entry.Buttons);
+    }
+    private void SyncCueClozeButtons(int cue, List<(int Word, ToggleButton Button)> buttons)
+    {
+        var blanks = _vm.Project?.Exercises.ClozeWordIndexes.GetValueOrDefault(cue);
+        foreach (var (word, button) in buttons)
+        {
+            if (_pendingClozeWords.ContainsKey((cue, word))) continue;
+            var selected = blanks?.Contains(word) == true;
+            if (button.IsChecked != selected) button.IsChecked = selected;
+        }
     }
     private void SelectSection(SrtTranscriptSection section)
     {
